@@ -37,6 +37,19 @@
   animation: proffer-fade-up 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes proffer-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.animate-shimmer {
+  animation: proffer-shimmer 1.6s ease-in-out infinite;
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
