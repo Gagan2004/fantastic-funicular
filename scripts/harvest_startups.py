@@ -178,7 +178,10 @@ def normalize_city(raw: str) -> str:
     for token, canonical in INDIA_CITY_MAP.items():
         if token in low:
             return canonical
-    return "Bengaluru" if "india" in low else (raw.strip() or "India")
+    if "india" in low:
+        return "Bengaluru"
+    cleaned = (raw or "").strip()
+    return cleaned if len(cleaned) <= 32 else "Global / India"
 
 
 def slugify(val: str) -> str:
