@@ -49,13 +49,3 @@ python -u scripts/harvest_startups.py --yc-limit 55 --peakxv-limit 35 --blume-li
 # Re-run live DNS MX / SMTP probe across Indian startup pool
 python -u scripts/enrich_and_verify.py --write --smtp-probe
 ```
-
-## Deploy to Vercel + Supabase
-
-1. **Database (Supabase Postgres):**
-   - In Supabase Dashboard → **Connect** → choose **Transaction pooler** (port `6543`, IPv4-compatible for Vercel serverless).
-   - Copy the pooled URI (`postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres?sslmode=require`).
-   - Uploaded CVs and archived `.eml` files are stored directly in Postgres (`BYTEA`) alongside `startups`, `founders`, `user_profiles`, and `outreach`.
-2. **Hosting (Vercel Services — Beta):**
-   - [vercel.json](file:///c:/Users/gagan/OneDrive/projects/proffer/vercel.json) configures `frontend` (`frontend/`) and `backend` (`backend/`, Python 3.13) as separate services behind one URL (`/api/*` → `backend`, `/*` → `frontend`).
-   - Run `vercel login`, set `DATABASE_URL` in Vercel Environment Variables (`vercel env add DATABASE_URL`), and deploy (`vercel --prod`) or import `Gagan2004/fantastic-funicular` in the Vercel Dashboard.
