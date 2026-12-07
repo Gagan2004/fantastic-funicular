@@ -13,8 +13,10 @@ Combines:
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
+import os
 import re
 from collections import Counter
 from functools import lru_cache
@@ -68,41 +70,81 @@ def _canon_company(name: str) -> str:
 
 
 class ONNXEmbedder:
-    """Zero-PyTorch-dependency ONNX MiniLM-L6-v2 sentence embedder."""
+    """Zero-PyTorch-dependency quantized ONNX MiniLM-L6-v2 sentence embedder."""
 
     def __init__(self, model_id: str = EMBEDDING_MODEL_ID) -> None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        try:
-            tok_path = hf_hub_download(model_id, "tokenizer.json", local_files_only=True)
-            onnx_path = hf_hub_download(model_id, "onnx/model.onnx", local_files_only=True)
-        except Exception:
-            tok_path = hf_hub_download(model_id, "tokenizer.json", local_files_only=False)
-            onnx_path = hf_hub_download(model_id, "onnx/model.onnx", local_files_only=False)
+        # Prefer the ~22 MB uint8-quantized ONNX export over the 86 MB FP32 graph so
+        # serverless environments (e.g. Vercel's RAM-backed /tmp + 2 GB limit) stay
+        # far below OOM limits.
+        candidates: list[tuple[str, str]] = (
+            [("Xenova/all-MiniLM-L6-v2", "onnx/model_quantized.onnx"), (model_id, "onnx/model.onnx")]
+            if model_id == "sentence-transformers/all-MiniLM-L6-v2"
+            else [(model_id, "onnx/model_quantized.onnx"), (model_id, "onnx/model.onnx")]
+        )
+
+        tok_path: str | None = None
+        onnx_path: str | None = None
+        last_exc: Exception | None = None
+        for local_only in (True, False):
+            for repo_id, onnx_file in candidates:
+                try:
+                    tok_path = hf_hub_download(repo_id, "tokenizer.json", local_files_only=local_only)
+                    onnx_path = hf_hub_download(repo_id, onnx_file, local_files_only=local_only)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+            if tok_path and onnx_path:
+                break
+
+        if not tok_path or not onnx_path:
+            raise RuntimeError(f"Unable to load ONNX MiniLM files: {last_exc}")
+
         self.tokenizer = Tokenizer.from_file(tok_path)
         self.tokenizer.enable_padding()
-        self.tokenizer.enable_truncation(max_length=160)
-        self.session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+        self.tokenizer.enable_truncation(max_length=96)
+
+        sess_opts = ort.SessionOptions()
+        # Disable ORT's pre-allocated memory arena & pattern cache to bound peak RSS.
+        sess_opts.enable_cpu_mem_arena = False
+        sess_opts.enable_mem_pattern = False
+        sess_opts.intra_op_num_threads = 1
+        sess_opts.inter_op_num_threads = 1
+
+        self.session = ort.InferenceSession(onnx_path, sess_options=sess_opts, providers=["CPUExecutionProvider"])
         self.input_names = {inp.name for inp in self.session.get_inputs()}
 
-    def encode(self, texts: list[str]) -> np.ndarray:
-        enc = self.tokenizer.encode_batch(texts)
-        ids = np.array([e.ids for e in enc], dtype=np.int64)
-        mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
-        feeds: dict[str, np.ndarray] = {"input_ids": ids, "attention_mask": mask}
-        if "token_type_ids" in self.input_names:
-            feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
-        out = self.session.run(None, feeds)[0]
-        mask_exp = np.expand_dims(mask, -1)
-        emb = (out * mask_exp).sum(axis=1) / np.clip(mask_exp.sum(axis=1), 1e-9, None)
-        norms = np.clip(np.linalg.norm(emb, axis=1, keepdims=True), 1e-9, None)
-        return emb / norms
+    def encode(self, texts: list[str], batch_size: int = 8) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 384), dtype=np.float32)
+
+        chunks: list[np.ndarray] = []
+        for start in range(0, len(texts), max(1, batch_size)):
+            batch = texts[start : start + batch_size]
+            enc = self.tokenizer.encode_batch(batch)
+            ids = np.array([e.ids for e in enc], dtype=np.int64)
+            mask = np.array([e.attention_mask for e in enc], dtype=np.int64)
+            feeds: dict[str, np.ndarray] = {"input_ids": ids, "attention_mask": mask}
+            if "token_type_ids" in self.input_names:
+                feeds["token_type_ids"] = np.zeros_like(ids, dtype=np.int64)
+            out = self.session.run(None, feeds)[0]
+            mask_exp = np.expand_dims(mask, -1)
+            emb = (out * mask_exp).sum(axis=1) / np.clip(mask_exp.sum(axis=1), 1e-9, None)
+            norms = np.clip(np.linalg.norm(emb, axis=1, keepdims=True), 1e-9, None)
+            chunks.append((emb / norms).astype(np.float32))
+        return chunks[0] if len(chunks) == 1 else np.vstack(chunks)
+
+
+_FOUNDER_EMB_CACHE: dict[str, np.ndarray] = {}
 
 
 @lru_cache(maxsize=1)
 def _get_embedder() -> ONNXEmbedder | None:
+    if os.getenv("PROFFER_DISABLE_ONNX", "").strip().lower() in {"1", "true", "yes"}:
+        return None
     try:
         return ONNXEmbedder(EMBEDDING_MODEL_ID)
     except Exception as exc:
@@ -141,15 +183,26 @@ def compute_tfidf_cosine_numpy(candidate_text: str, founder_texts: list[str]) ->
     return [max(0.0, min(1.0, float(s))) for s in sims]
 
 
+def _encode_founder_texts_cached(embedder: ONNXEmbedder, founder_texts: list[str]) -> np.ndarray:
+    cache_key = hashlib.sha256("\n".join(founder_texts).encode("utf-8")).hexdigest()
+    cached = _FOUNDER_EMB_CACHE.get(cache_key)
+    if cached is not None and cached.shape[0] == len(founder_texts):
+        return cached
+    f_vecs = embedder.encode(founder_texts, batch_size=8)
+    if len(_FOUNDER_EMB_CACHE) >= 2:
+        _FOUNDER_EMB_CACHE.clear()
+    _FOUNDER_EMB_CACHE[cache_key] = f_vecs
+    return f_vecs
+
+
 def compute_semantic_similarities(candidate_text: str, founder_texts: list[str]) -> tuple[list[float], str]:
     if not founder_texts:
         return [], "none"
     embedder = _get_embedder()
     if embedder is not None:
         try:
-            vecs = embedder.encode([candidate_text] + founder_texts)
-            c_vec = vecs[0:1]
-            f_vecs = vecs[1:]
+            c_vec = embedder.encode([candidate_text], batch_size=1)
+            f_vecs = _encode_founder_texts_cached(embedder, founder_texts)
             sims = (f_vecs @ c_vec.T).reshape(-1).tolist()
             return [max(0.0, min(1.0, float(s))) for s in sims], "onnx_minilm_l6_v2"
         except Exception as exc:
