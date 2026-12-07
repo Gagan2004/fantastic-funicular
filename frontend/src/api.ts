@@ -19,8 +19,37 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
+type LoadingListener = (activeCount: number) => void;
+const loadingListeners = new Set<LoadingListener>();
+let activeRequests = 0;
+
+function notifyLoading() {
+  for (const listener of loadingListeners) {
+    listener(activeRequests);
+  }
+}
+
+export function subscribeLoading(listener: LoadingListener): () => void {
+  loadingListeners.add(listener);
+  listener(activeRequests);
+  return () => {
+    loadingListeners.delete(listener);
+  };
+}
+
+async function trackedFetch(url: string, options?: RequestInit): Promise<Response> {
+  activeRequests += 1;
+  notifyLoading();
+  try {
+    return await fetch(apiUrl(url), options);
+  } finally {
+    activeRequests = Math.max(0, activeRequests - 1);
+    notifyLoading();
+  }
+}
+
 async function reqJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(apiUrl(url), options);
+  const res = await trackedFetch(url, options);
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
