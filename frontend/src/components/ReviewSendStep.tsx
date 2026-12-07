@@ -24,6 +24,7 @@ import type {
 } from "../types";
 import { generateEmails, sendTestEmail } from "../api";
 import { useToast } from "./ToastContext";
+import { StepTip } from "./StepTip";
 
 interface Props {
   profileId: number;
@@ -323,6 +324,12 @@ export function ReviewSendStep({
           {error}
         </div>
       )}
+
+      <StepTip
+        storageKey="proffer_tip_review_v1"
+        title="How Review & Safe Send works"
+        text="Switch queued founders in the left rail, toggle Edit vs. Preview or change tone, verify the grounded facts in the right pane, then test-send safely to Local Outbox (.eml), Ethereal, or your own email."
+      />
 
       {/* 3-Pane Studio */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

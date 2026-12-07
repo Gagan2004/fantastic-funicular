@@ -388,6 +388,7 @@ export function BackgroundStep({
         {/* Left Column: Upload Dropzone + Quick Questions */}
         <div className="space-y-5 lg:col-span-5">
           <div
+            data-tour="cv-upload"
             onDragOver={(e) => {
               e.preventDefault();
               setDragActive(true);
@@ -586,7 +587,7 @@ export function BackgroundStep({
                   What Proffer read
                 </h2>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Verifiable facts used for founder matching & personalized outreach.
+                  Verifiable facts used for matching. Green border = added from your answers; neutral = parsed from CV.
                 </p>
               </div>
               <div className="flex items-center gap-2">

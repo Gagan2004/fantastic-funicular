@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Cpu, Database, Loader2, Moon, ShieldCheck, Sun } from "lucide-react";
+import { Check, Cpu, Database, HelpCircle, Loader2, Moon, ShieldCheck, Sun } from "lucide-react";
 import type {
   AIConfig,
   EmailDraft,
@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { ToastProvider, useToast } from "./components/ToastContext";
 import { ScreenLoader } from "./components/ScreenLoader";
+import { GuidedTour, type TourStop } from "./components/GuidedTour";
 import { BackgroundStep } from "./components/BackgroundStep";
 import { PeopleStep } from "./components/PeopleStep";
 import { FounderProfileDrawer } from "./components/FounderProfileDrawer";
@@ -28,6 +29,7 @@ type ThemeMode = "dark" | "light";
 
 const AI_PREFS_STORAGE_KEY = "proffer_ai_prefs_v1";
 const THEME_STORAGE_KEY = "proffer_theme_v1";
+const TOUR_SEEN_KEY = "proffer_tour_seen_v1";
 
 const DEFAULT_AI_CONFIG: AIConfig = {
   provider: "grounded_oss",
@@ -78,6 +80,7 @@ function AppWorkspace() {
   const [aiConfig, setAiConfig] = useState<AIConfig>(loadSavedAiPrefs);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [dbModalOpen, setDbModalOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
 
   const [profile, setProfile] = useState<ProfileResponse | null>(null);
   const [loadingProfile, setLoadingProfile] = useState(true);
@@ -160,8 +163,26 @@ function AppWorkspace() {
         }
       })
       .catch(() => undefined)
-      .finally(() => setLoadingProfile(false));
+      .finally(() => {
+        setLoadingProfile(false);
+        try {
+          if (localStorage.getItem(TOUR_SEEN_KEY) !== "1") {
+            setTourOpen(true);
+          }
+        } catch {
+          // ignore storage errors
+        }
+      });
   }, []);
+
+  function closeTour() {
+    setTourOpen(false);
+    try {
+      localStorage.setItem(TOUR_SEEN_KEY, "1");
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function handleProfileSaved(saved: ProfileResponse) {
     setProfile(saved);
@@ -309,6 +330,7 @@ function AppWorkspace() {
 
           {/* 4-Step Pipeline Stepper */}
           <nav
+            data-tour="stepper"
             aria-label="Workflow steps"
             className="order-3 flex w-full items-center gap-1 overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100/70 p-1 text-xs dark:border-zinc-800 dark:bg-[#111113] lg:order-2 lg:w-auto"
           >
@@ -358,6 +380,16 @@ function AppWorkspace() {
           <div className="order-2 flex items-center gap-2 lg:order-3">
             <button
               type="button"
+              onClick={() => setTourOpen(true)}
+              title="Open interactive walkthrough"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <HelpCircle className="h-3.5 w-3.5 text-emerald-500" />
+              <span className="hidden sm:inline">Guide</span>
+            </button>
+            <button
+              type="button"
+              data-tour="startup-db"
               onClick={() => setDbModalOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
@@ -366,6 +398,7 @@ function AppWorkspace() {
             </button>
             <button
               type="button"
+              data-tour="ai-engine"
               onClick={() => setAiModalOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-800 transition hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#111113] dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
@@ -457,7 +490,10 @@ function AppWorkspace() {
       </main>
 
       {/* Footer Safety Reminder */}
-      <footer className="border-t border-zinc-200 bg-white px-6 py-4 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-[#09090B] dark:text-zinc-500">
+      <footer
+        data-tour="safe-mode"
+        className="border-t border-zinc-200 bg-white px-6 py-4 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-[#09090B] dark:text-zinc-500"
+      >
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
           Safe Test Mode active — zero real founders are ever emailed. Zero API keys stored in repository.
@@ -493,6 +529,64 @@ function AppWorkspace() {
       <StartupDatabaseModal
         open={dbModalOpen}
         onClose={() => setDbModalOpen(false)}
+      />
+      <GuidedTour
+        open={tourOpen}
+        onClose={closeTour}
+        stops={
+          [
+            {
+              id: "stepper",
+              selector: '[data-tour="stepper"]',
+              title: "Your 4-Step Outreach Pipeline",
+              description:
+                "Move cleanly from extracting your background to ranking matching Indian startup founders, reviewing grounded emails, and tracking follow-ups.",
+              howItWorks:
+                "Start in Background to parse your CV, inspect ranked founders in People, test-send drafts safely in Review & Send, and log replies in Tracker.",
+            },
+            {
+              id: "ai-engine",
+              selector: '[data-tour="ai-engine"]',
+              title: "AI Engine & Fallback Settings",
+              description:
+                "Choose how Proffer extracts CV details and writes emails: zero-key Grounded OSS (default), Gemini API (BYO session key), local Ollama, or HuggingFace CPU.",
+              howItWorks:
+                "Semantic ranking always runs via quantized ONNX MiniLM embeddings. If Gemini or Ollama hits a timeout, 429 rate limit, or bad JSON, Proffer automatically falls back to Grounded OSS so your workflow never breaks.",
+              actionLabel: "Preview AI Settings",
+              onAction: () => setAiModalOpen(true),
+            },
+            {
+              id: "startup-db",
+              selector: '[data-tour="startup-db"]',
+              title: "Startup DB & DNS Verification",
+              description:
+                "Browse the harvested Indian startup directory (YC India, Peak XV, Blume) along with live MX, SPF, and DMARC deliverability telemetry.",
+              howItWorks:
+                "Every founder email pattern is scored against live DNS mail records, and cost-per-1,000 enrichment economics are tracked transparently inside this modal.",
+              actionLabel: "Open Startup DB",
+              onAction: () => setDbModalOpen(true),
+            },
+            {
+              id: "cv-upload",
+              selector: '[data-tour="cv-upload"]',
+              title: "Upload CV or Try Sample CV",
+              description:
+                "Drop a PDF, DOCX, or TXT resume—or click Load Sample CV at the top right—to populate verifiable education, employer, skill, and link chips.",
+              howItWorks:
+                "Every extracted chip tracks its provenance (From CV vs. From your answers). Once parsed, click Find Right Founders to rank matches immediately.",
+              ensureVisible: () => setTab("background"),
+            },
+            {
+              id: "safe-mode",
+              selector: '[data-tour="safe-mode"]',
+              title: "Safe Test Mode Guarantee",
+              description:
+                "Proffer never emails real startup founders directly. Every test-send routes safely to your Local Outbox (.eml), Ethereal sandbox inbox, or your own email address.",
+              howItWorks:
+                "You can test end-to-end personalization, attachments, and outreach tracking freely without risking unwanted live outreach.",
+            },
+          ] as TourStop[]
+        }
       />
     </div>
   );

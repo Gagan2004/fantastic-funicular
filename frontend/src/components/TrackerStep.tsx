@@ -3,6 +3,7 @@ import { Check, Copy, Download, ExternalLink, Eye, RefreshCw, Search, X } from "
 import type { OutreachItem, OutreachStatusType } from "../types";
 import { updateOutreach, apiUrl } from "../api";
 import { useToast } from "./ToastContext";
+import { StepTip } from "./StepTip";
 
 interface Props {
   items: OutreachItem[];
@@ -138,6 +139,12 @@ export function TrackerStep({ items, onRefresh }: Props) {
           Refresh
         </button>
       </div>
+
+      <StepTip
+        storageKey="proffer_tip_tracker_v1"
+        title="How the Pipeline Tracker works"
+        text="Click any KPI card above to filter by stage, update status dropdowns, type notes (saves on Enter or blur), view full email bodies, or download archived RFC-2822 .eml files."
+      />
 
       {/* Interactive KPI Strip */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

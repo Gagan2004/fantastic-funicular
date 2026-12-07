@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { MatchItem, OutreachItem } from "../types";
+import { StepTip } from "./StepTip";
 
 interface Props {
   matches: MatchItem[];
@@ -197,6 +198,12 @@ export function PeopleStep({
           </button>
         </div>
       </div>
+
+      <StepTip
+        storageKey="proffer_tip_people_v1"
+        title="How ranking works"
+        text="Each founder score combines semantic ONNX similarity with exact shared signals (alma mater, past employer, skills, city & stage). Click any row to inspect score bars & live DNS MX checks, or check multiple founders to batch-draft."
+      />
 
       {/* Filters & Quick Pills */}
       <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-[#111113]">

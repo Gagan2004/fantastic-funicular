@@ -115,6 +115,25 @@ export function AISettingsModal({ open, config, onChange, onClose }: Props) {
         </div>
 
         <div className="space-y-5 px-6 py-5">
+          {/* Quick Guide for New Visitors */}
+          <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 text-xs dark:border-zinc-800 dark:bg-[#09090B]">
+            <div className="font-semibold text-zinc-950 dark:text-white">How AI Engine & Fallback works</div>
+            <div className="mt-2 grid grid-cols-1 gap-2 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400 sm:grid-cols-3">
+              <div>
+                <strong className="text-zinc-900 dark:text-zinc-200">1. Semantic Ranking:</strong> Always runs locally
+                on quantized ONNX MiniLM embeddings (0 keys required).
+              </div>
+              <div>
+                <strong className="text-zinc-900 dark:text-zinc-200">2. CV & Draft Writer:</strong> Grounded OSS uses
+                zero-hallucination rules; Gemini/Ollama write freer prose from those same verified facts.
+              </div>
+              <div>
+                <strong className="text-zinc-900 dark:text-zinc-200">3. Auto Fallback:</strong> If a cloud/local LLM
+                times out, hits HTTP 429, or returns bad JSON, Proffer falls back to Grounded OSS with a clear notice.
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {PROVIDERS.map((p) => {
               const active = config.provider === p.id;
