@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Download, ExternalLink, Eye, RefreshCw, X } from "lucide-react";
 import type { OutreachItem, OutreachStatusType } from "../types";
-import { updateOutreach } from "../api";
+import { updateOutreach, apiUrl } from "../api";
 
 interface Props {
   items: OutreachItem[];
@@ -187,7 +187,7 @@ export function TrackerStep({ items, onRefresh }: Props) {
                           </button>
                           {typeof emlName === "string" && (
                             <a
-                              href={`/api/outreach/${it.id}/eml`}
+                              href={apiUrl(`/api/outreach/${it.id}/eml`)}
                               className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-2 py-1 text-xs text-neutral-700 hover:bg-neutral-50"
                             >
                               <Download className="h-3 w-3" />

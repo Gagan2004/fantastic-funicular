@@ -50,9 +50,16 @@ def build_email_message(
     return msg
 
 
-def _resolve_cv_attachment(attach_cv: bool, cv_file_path: str, cv_filename: str) -> tuple[bytes | None, str | None]:
+def _resolve_cv_attachment(
+    attach_cv: bool,
+    cv_file_path: str,
+    cv_filename: str,
+    cv_bytes_override: bytes | None = None,
+) -> tuple[bytes | None, str | None]:
     if not attach_cv:
         return None, None
+    if cv_bytes_override:
+        return cv_bytes_override, cv_filename or "resume.pdf"
     if cv_file_path and Path(cv_file_path).exists():
         return Path(cv_file_path).read_bytes(), cv_filename or Path(cv_file_path).name
     if SAMPLE_CV_PDF_PATH.exists():
@@ -73,6 +80,16 @@ def _assert_safe_recipient(recipient: str, founder_email: str, startup_domain: s
         )
 
 
+def _archive_eml_best_effort(fname: str, raw_bytes: bytes) -> str:
+    try:
+        OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+        out_path = OUTBOX_DIR / fname
+        out_path.write_bytes(raw_bytes)
+        return str(out_path)
+    except OSError:
+        return ""
+
+
 def send_test_email(
     delivery_mode: str,
     sender_name: str,
@@ -88,15 +105,17 @@ def send_test_email(
     smtp_port: int = 587,
     smtp_username: str | None = None,
     smtp_password: str | None = None,
+    cv_bytes_override: bytes | None = None,
 ) -> dict[str, Any]:
     startup = founder["startup"]
-    cv_bytes, resolved_cv_name = _resolve_cv_attachment(attach_cv, cv_file_path, cv_filename)
+    cv_bytes, resolved_cv_name = _resolve_cv_attachment(
+        attach_cv, cv_file_path, cv_filename, cv_bytes_override=cv_bytes_override
+    )
 
     safe_sender = sender_email.strip() or "candidate@proffer-test.local"
     safe_name = sender_name.strip() or "Proffer Candidate"
 
     if delivery_mode == "local_outbox":
-        OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
         to_addr = (test_recipient_email or safe_sender).strip()
         msg = build_email_message(
             sender_name=safe_name,
@@ -111,17 +130,18 @@ def send_test_email(
         )
         ts = int(time.time())
         fname = f"test_{founder['id']}_{ts}.eml"
-        out_path = OUTBOX_DIR / fname
-        out_path.write_bytes(msg.as_bytes())
+        raw_bytes = msg.as_bytes()
+        archived_path = _archive_eml_best_effort(fname, raw_bytes)
         return {
             "mode": "local_outbox",
             "delivered_to": to_addr,
             "intended_founder": founder["primary_email"],
             "eml_filename": fname,
-            "eml_path": str(out_path),
+            "eml_path": archived_path,
+            "eml_bytes": raw_bytes,
             "message_id": msg["Message-ID"],
             "attachment": resolved_cv_name,
-            "note": "Saved RFC-2822 .eml locally (Safe Test Mode: real founder not emailed).",
+            "note": "Saved RFC-2822 .eml (Safe Test Mode: real founder not emailed).",
         }
 
     if delivery_mode == "ethereal":
@@ -156,10 +176,9 @@ def send_test_email(
             server.login(eth_user, eth_pass)
             server.send_message(msg)
 
-        # Save local .eml copy too for offline download
-        OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+        raw_bytes = msg.as_bytes()
         fname = f"ethereal_{founder['id']}_{int(time.time())}.eml"
-        (OUTBOX_DIR / fname).write_bytes(msg.as_bytes())
+        _archive_eml_best_effort(fname, raw_bytes)
 
         return {
             "mode": "ethereal",
@@ -169,6 +188,7 @@ def send_test_email(
             "ethereal_pass": eth_pass,
             "webmail_url": acc.get("web", "https://ethereal.email/messages"),
             "eml_filename": fname,
+            "eml_bytes": raw_bytes,
             "message_id": msg["Message-ID"],
             "attachment": resolved_cv_name,
             "note": "Sent via Ethereal free SMTP sandbox (real founder not emailed).",
@@ -196,15 +216,16 @@ def send_test_email(
             server.login(smtp_username, smtp_password)
             server.send_message(msg)
 
-        OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+        raw_bytes = msg.as_bytes()
         fname = f"smtp_{founder['id']}_{int(time.time())}.eml"
-        (OUTBOX_DIR / fname).write_bytes(msg.as_bytes())
+        _archive_eml_best_effort(fname, raw_bytes)
 
         return {
             "mode": "custom_smtp",
             "delivered_to": target,
             "intended_founder": founder["primary_email"],
             "eml_filename": fname,
+            "eml_bytes": raw_bytes,
             "message_id": msg["Message-ID"],
             "attachment": resolved_cv_name,
             "note": f"Test email delivered to your inbox ({target}). Real founder not emailed.",

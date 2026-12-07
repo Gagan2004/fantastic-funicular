@@ -32,12 +32,13 @@ from app.services.matcher import score_and_rank_founders
 
 @pytest.fixture(autouse=True)
 def isolated_storage(tmp_path, monkeypatch):
+    for env_var in ("DATABASE_URL", "POSTGRES_URL", "POSTGRES_PRISMA_URL", "SUPABASE_DB_URL"):
+        monkeypatch.delenv(env_var, raising=False)
     test_db = tmp_path / "test_proffer.db"
     test_outbox = tmp_path / "outbox"
     test_uploads = tmp_path / "uploads"
     monkeypatch.setattr("app.config.DB_PATH", test_db)
     monkeypatch.setattr("app.db.DB_PATH", test_db)
-    monkeypatch.setattr("app.main.DB_PATH", test_db)
     monkeypatch.setattr("app.main.OUTBOX_DIR", test_outbox)
     monkeypatch.setattr("app.services.mailer.OUTBOX_DIR", test_outbox)
     monkeypatch.setattr("app.main.UPLOADS_DIR", test_uploads)
@@ -467,3 +468,75 @@ def test_gemini_extracts_and_merges_structured_links():
     assert "https://aarav.dev" in urls
     assert "https://github.com/aaravmehta" in urls
     assert "https://linkedin.com/in/aaravmehta" in urls
+
+
+def test_numpy_tfidf_cosine_fallback():
+    from app.services.matcher import compute_tfidf_cosine_numpy
+
+    sims = compute_tfidf_cosine_numpy(
+        "Python Go distributed systems payments UPI Bengaluru",
+        [
+            "Building high-throughput UPI payments infrastructure in Go and Python",
+            "Organic farm-to-table skincare D2C retail brand",
+        ],
+    )
+    assert len(sims) == 2
+    assert sims[0] > sims[1]
+
+
+def test_stateless_db_cv_and_eml_persistence(tmp_path):
+    import shutil
+
+    with TestClient(app) as client:
+        p = client.post("/api/profile/parse-cv", data={"use_sample": "true"})
+        assert p.status_code == 200
+        pid = p.json()["id"]
+
+        m = client.get(f"/api/matches?profile_id={pid}").json()
+        fid = m["matches"][0]["founder"]["id"]
+
+        # Wipe local uploads/ directory to simulate stateless serverless restart
+        shutil.rmtree(tmp_path / "uploads", ignore_errors=True)
+
+        sent = client.post(
+            "/api/emails/send-test",
+            json={
+                "profile_id": pid,
+                "founder_id": fid,
+                "subject": "Stateless DB CV & EML check",
+                "body": "Testing database binary persistence for CV attachment and EML download.",
+                "attach_cv": True,
+                "delivery_mode": "local_outbox",
+            },
+        )
+        assert sent.status_code == 200
+        oid = sent.json()["outreach_id"]
+
+        # Wipe local outbox/ directory to verify .eml streams from DB BLOB/BYTEA
+        shutil.rmtree(tmp_path / "outbox", ignore_errors=True)
+        eml = client.get(f"/api/outreach/{oid}/eml")
+        assert eml.status_code == 200
+        assert b"Stateless DB CV & EML check" in eml.content
+        assert b"sample_cv.pdf" in eml.content
+
+
+def test_postgres_sql_adapter_translation():
+    from app.db import DbConn, _ddl_statements, adapt_sql
+
+    assert adapt_sql("SELECT * FROM founders WHERE id = ?", True) == "SELECT * FROM founders WHERE id = %s"
+    ddl = "\n".join(_ddl_statements(True))
+    assert "SERIAL PRIMARY KEY" in ddl
+    assert "BYTEA" in ddl
+
+    mock_cur = MagicMock()
+    mock_cur.fetchone.return_value = {"id": 42}
+    mock_raw = MagicMock()
+    mock_raw.cursor.return_value = mock_cur
+
+    pg = DbConn(mock_raw, is_postgres=True)
+    new_id = pg.insert_returning_id("INSERT INTO user_profiles (name) VALUES (?)", ("Aarav",))
+    assert new_id == 42
+    mock_cur.execute.assert_called_once_with(
+        "INSERT INTO user_profiles (name) VALUES (%s) RETURNING id",
+        ("Aarav",),
+    )

@@ -1,15 +1,16 @@
-"""SQLite persistence layer for Proffer."""
+"""Dual SQLite (local dev/tests) + Supabase Postgres persistence layer for Proffer."""
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.config import DB_PATH, STARTUPS_JSON_PATH
+from app.config import DB_PATH, STARTUPS_JSON_PATH, get_database_url
 
 
 def utc_now_iso() -> str:
@@ -21,114 +22,208 @@ def ensure_db_parent(db_path: Path | None = None) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
 
 
+def adapt_sql(sql: str, is_postgres: bool) -> str:
+    """Translate SQLite `?` placeholders to psycopg2 `%s` placeholders when targeting Postgres."""
+    if not is_postgres:
+        return sql
+    return sql.replace("?", "%s")
+
+
+def from_binary(val: Any) -> bytes | None:
+    if val is None:
+        return None
+    if isinstance(val, (bytes, bytearray)):
+        return bytes(val)
+    if isinstance(val, memoryview):
+        return val.tobytes()
+    return bytes(val)
+
+
+class DbConn:
+    """Thin unified connection wrapper over sqlite3 and psycopg2 (Supabase Postgres)."""
+
+    def __init__(self, raw_conn: Any, is_postgres: bool) -> None:
+        self._conn = raw_conn
+        self.is_postgres = is_postgres
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
+        q = adapt_sql(sql, self.is_postgres)
+        if self.is_postgres:
+            cur = self._conn.cursor()
+            cur.execute(q, tuple(params))
+            return cur
+        return self._conn.execute(q, params)
+
+    def insert_returning_id(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> int:
+        if self.is_postgres:
+            q = adapt_sql(sql.rstrip().rstrip(";"), True) + " RETURNING id"
+            cur = self._conn.cursor()
+            cur.execute(q, tuple(params))
+            row = cur.fetchone()
+            return int(row["id"])
+        cur = self._conn.execute(sql, params)
+        return int(cur.lastrowid)
+
+    def to_binary(self, data: bytes | None) -> Any:
+        if data is None:
+            return None
+        if self.is_postgres:
+            import psycopg2
+
+            return psycopg2.Binary(data)
+        return data
+
+
 @contextmanager
-def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
-    target = db_path or DB_PATH
-    ensure_db_parent(target)
-    conn = sqlite3.connect(str(target), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+def get_conn(db_path: Path | None = None) -> Iterator[DbConn]:
+    db_url = get_database_url() if db_path is None else ""
+    if db_url:
+        import psycopg2
+        from psycopg2.extras import RealDictCursor
+
+        raw_conn = psycopg2.connect(db_url, cursor_factory=RealDictCursor, connect_timeout=8)
+        wrapped = DbConn(raw_conn, is_postgres=True)
+        try:
+            yield wrapped
+            raw_conn.commit()
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+    else:
+        target = db_path or DB_PATH
+        ensure_db_parent(target)
+        raw_conn = sqlite3.connect(str(target), check_same_thread=False)
+        raw_conn.row_factory = sqlite3.Row
+        wrapped = DbConn(raw_conn, is_postgres=False)
+        try:
+            yield wrapped
+            raw_conn.commit()
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+
+
+def _ddl_statements(is_postgres: bool) -> list[str]:
+    pk_auto = "SERIAL PRIMARY KEY" if is_postgres else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    blob_t = "BYTEA" if is_postgres else "BLOB"
+    float_t = "DOUBLE PRECISION" if is_postgres else "REAL"
+    return [
+        f"""
+        CREATE TABLE IF NOT EXISTS startups (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            domain TEXT NOT NULL,
+            website TEXT NOT NULL,
+            hq_city TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            sector TEXT NOT NULL,
+            founded_year INTEGER,
+            one_liner TEXT NOT NULL,
+            thesis_tags_json TEXT NOT NULL,
+            hiring_focus_json TEXT NOT NULL,
+            source_notes TEXT NOT NULL,
+            source_type TEXT NOT NULL DEFAULT 'live_harvested',
+            source_urls_json TEXT NOT NULL DEFAULT '[]',
+            harvested_at TEXT NOT NULL DEFAULT '',
+            verification_json TEXT NOT NULL,
+            web_enrichment_json TEXT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS founders (
+            id TEXT PRIMARY KEY,
+            startup_id TEXT NOT NULL REFERENCES startups(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            city TEXT NOT NULL,
+            bio TEXT NOT NULL,
+            education_json TEXT NOT NULL,
+            past_companies_json TEXT NOT NULL,
+            skills_json TEXT NOT NULL,
+            interests_json TEXT NOT NULL,
+            email_pattern TEXT NOT NULL,
+            primary_email TEXT NOT NULL,
+            candidate_emails_json TEXT NOT NULL,
+            email_verification_status TEXT NOT NULL,
+            email_confidence {float_t} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS user_profiles (
+            id {pk_auto},
+            name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            cv_filename TEXT NOT NULL,
+            raw_cv_text TEXT NOT NULL,
+            cv_file_path TEXT NOT NULL DEFAULT '',
+            cv_content {blob_t},
+            facts_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS outreach (
+            id {pk_auto},
+            profile_id INTEGER NOT NULL REFERENCES user_profiles(id),
+            founder_id TEXT NOT NULL REFERENCES founders(id),
+            startup_id TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body TEXT NOT NULL,
+            attach_cv INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'drafted',
+            delivery_mode TEXT NOT NULL DEFAULT 'local_outbox',
+            delivery_info_json TEXT NOT NULL DEFAULT '{{}}',
+            eml_content {blob_t},
+            notes TEXT NOT NULL DEFAULT '',
+            sent_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+    ]
 
 
 def init_db(db_path: Path | None = None, startups_path: Path = STARTUPS_JSON_PATH) -> None:
-    target = db_path or DB_PATH
-    with get_conn(target) as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS startups (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                domain TEXT NOT NULL,
-                website TEXT NOT NULL,
-                hq_city TEXT NOT NULL,
-                stage TEXT NOT NULL,
-                sector TEXT NOT NULL,
-                founded_year INTEGER,
-                one_liner TEXT NOT NULL,
-                thesis_tags_json TEXT NOT NULL,
-                hiring_focus_json TEXT NOT NULL,
-                source_notes TEXT NOT NULL,
-                source_type TEXT NOT NULL DEFAULT 'live_harvested',
-                source_urls_json TEXT NOT NULL DEFAULT '[]',
-                harvested_at TEXT NOT NULL DEFAULT '',
-                verification_json TEXT NOT NULL,
-                web_enrichment_json TEXT NOT NULL
-            );
+    with get_conn(db_path) as conn:
+        for stmt in _ddl_statements(conn.is_postgres):
+            conn.execute(stmt)
 
-            CREATE TABLE IF NOT EXISTS founders (
-                id TEXT PRIMARY KEY,
-                startup_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                role TEXT NOT NULL,
-                city TEXT NOT NULL,
-                bio TEXT NOT NULL,
-                education_json TEXT NOT NULL,
-                past_companies_json TEXT NOT NULL,
-                skills_json TEXT NOT NULL,
-                interests_json TEXT NOT NULL,
-                email_pattern TEXT NOT NULL,
-                primary_email TEXT NOT NULL,
-                candidate_emails_json TEXT NOT NULL,
-                email_verification_status TEXT NOT NULL,
-                email_confidence REAL NOT NULL,
-                FOREIGN KEY (startup_id) REFERENCES startups(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS user_profiles (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                email TEXT NOT NULL,
-                cv_filename TEXT NOT NULL,
-                raw_cv_text TEXT NOT NULL,
-                cv_file_path TEXT NOT NULL DEFAULT '',
-                facts_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS outreach (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                profile_id INTEGER NOT NULL,
-                founder_id TEXT NOT NULL,
-                startup_id TEXT NOT NULL,
-                subject TEXT NOT NULL,
-                body TEXT NOT NULL,
-                attach_cv INTEGER NOT NULL DEFAULT 1,
-                status TEXT NOT NULL DEFAULT 'drafted',
-                delivery_mode TEXT NOT NULL DEFAULT 'local_outbox',
-                delivery_info_json TEXT NOT NULL DEFAULT '{}',
-                notes TEXT NOT NULL DEFAULT '',
-                sent_at TEXT,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (profile_id) REFERENCES user_profiles(id),
-                FOREIGN KEY (founder_id) REFERENCES founders(id)
-            );
-            """
-        )
-        # Safe additive schema migration for pre-existing local databases
-        for col_sql in (
+        blob_t = "BYTEA" if conn.is_postgres else "BLOB"
+        migrations = [
             "ALTER TABLE startups ADD COLUMN source_type TEXT NOT NULL DEFAULT 'live_harvested'",
             "ALTER TABLE startups ADD COLUMN source_urls_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE startups ADD COLUMN harvested_at TEXT NOT NULL DEFAULT ''",
-        ):
+            f"ALTER TABLE user_profiles ADD COLUMN cv_content {blob_t}",
+            f"ALTER TABLE outreach ADD COLUMN eml_content {blob_t}",
+        ]
+        for col_sql in migrations:
             try:
+                if conn.is_postgres:
+                    conn.execute("SAVEPOINT sp_mig")
                 conn.execute(col_sql)
-            except sqlite3.OperationalError:
-                pass
+                if conn.is_postgres:
+                    conn.execute("RELEASE SAVEPOINT sp_mig")
+            except Exception:
+                if conn.is_postgres:
+                    conn.execute("ROLLBACK TO SAVEPOINT sp_mig")
 
-    if startups_path.exists():
-        seed_startups(startups_path, target)
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM startups").fetchone()
+        existing_count = int(row["cnt"]) if row else 0
+
+    force_reseed = os.getenv("PROFFER_RESEED", "").lower() in {"1", "true", "yes"}
+    if startups_path.exists() and (existing_count == 0 or force_reseed):
+        seed_startups(startups_path, db_path)
 
 
 def seed_startups(startups_path: Path = STARTUPS_JSON_PATH, db_path: Path | None = None) -> int:
     items = json.loads(startups_path.read_text(encoding="utf-8"))
     count = 0
-    with get_conn(db_path or DB_PATH) as conn:
+    with get_conn(db_path) as conn:
         for s in items:
             domain = s["domain"]
             ver = s.get("verification") or {
@@ -245,7 +340,7 @@ def seed_startups(startups_path: Path = STARTUPS_JSON_PATH, db_path: Path | None
 
 
 def list_founders_with_startups(db_path: Path | None = None) -> list[dict[str, Any]]:
-    with get_conn(db_path or DB_PATH) as conn:
+    with get_conn(db_path) as conn:
         rows = conn.execute(
             """
             SELECT
@@ -321,9 +416,11 @@ def get_founder_with_startup(founder_id: str, db_path: Path | None = None) -> di
 
 
 def list_startups(db_path: Path | None = None) -> list[dict[str, Any]]:
-    with get_conn(db_path or DB_PATH) as conn:
+    with get_conn(db_path) as conn:
         rows = conn.execute("SELECT * FROM startups ORDER BY name").fetchall()
-        founder_rows = conn.execute("SELECT id, startup_id, name, role, primary_email, email_verification_status, email_confidence FROM founders").fetchall()
+        founder_rows = conn.execute(
+            "SELECT id, startup_id, name, role, primary_email, email_verification_status, email_confidence FROM founders"
+        ).fetchall()
 
     founders_by_startup: dict[str, list[dict[str, Any]]] = {}
     for fr in founder_rows:

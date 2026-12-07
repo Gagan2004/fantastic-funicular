@@ -10,18 +10,20 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app.config import (
-    DB_PATH,
     OUTBOX_DIR,
     SAFE_TEST_MODE,
     SAMPLE_CV_PDF_PATH,
     SAMPLE_CV_TXT_PATH,
     UPLOADS_DIR,
+    get_cors_origins,
+    get_database_url,
 )
 from app.db import (
+    from_binary,
     get_conn,
     get_founder_with_startup,
     init_db,
@@ -65,7 +67,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=get_cors_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -92,15 +94,16 @@ def _save_profile_row(
     raw_cv_text: str,
     cv_file_path: str,
     facts: CandidateFacts,
+    cv_content: bytes | None = None,
 ) -> ProfileResponse:
     now = utc_now_iso()
     facts_json = facts.model_dump_json()
-    with get_conn(DB_PATH) as conn:
-        cur = conn.execute(
+    with get_conn() as conn:
+        pid = conn.insert_returning_id(
             """
             INSERT INTO user_profiles (
-                name, email, cv_filename, raw_cv_text, cv_file_path, facts_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                name, email, cv_filename, raw_cv_text, cv_file_path, cv_content, facts_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 name or facts.name or "Candidate",
@@ -108,12 +111,12 @@ def _save_profile_row(
                 cv_filename,
                 raw_cv_text,
                 cv_file_path,
+                conn.to_binary(cv_content),
                 facts_json,
                 now,
                 now,
             ),
         )
-        pid = cur.lastrowid
         row = conn.execute("SELECT * FROM user_profiles WHERE id = ?", (pid,)).fetchone()
     return _row_to_profile(row)
 
@@ -124,6 +127,7 @@ def health() -> dict[str, Any]:
         "ok": True,
         "safe_test_mode": SAFE_TEST_MODE,
         "sample_cv_available": SAMPLE_CV_PDF_PATH.exists(),
+        "database_backend": "postgres" if get_database_url() else "sqlite",
     }
 
 
@@ -168,9 +172,14 @@ async def parse_cv_upload(
     except ValueError:
         ai_cfg = AIConfig()
 
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    saved_path = UPLOADS_DIR / f"{int(time.time())}_{Path(filename).name}"
-    saved_path.write_bytes(content)
+    saved_path_str = ""
+    try:
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        saved_path = UPLOADS_DIR / f"{int(time.time())}_{Path(filename).name}"
+        saved_path.write_bytes(content)
+        saved_path_str = str(saved_path)
+    except OSError:
+        saved_path_str = ""
 
     try:
         facts, ai_notice = extract_facts_with_provider(
@@ -187,8 +196,9 @@ async def parse_cv_upload(
         email=facts.email,
         cv_filename=filename,
         raw_cv_text=raw_text,
-        cv_file_path=str(saved_path),
+        cv_file_path=saved_path_str,
         facts=facts,
+        cv_content=content,
     )
     saved.ai_notice = ai_notice
     return saved
@@ -238,7 +248,7 @@ def save_profile(req: ProfileSaveRequest) -> ProfileResponse:
 
 @app.get("/api/profile/latest", response_model=ProfileResponse | None)
 def get_latest_profile() -> ProfileResponse | None:
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         row = conn.execute("SELECT * FROM user_profiles ORDER BY id DESC LIMIT 1").fetchone()
     if not row:
         return None
@@ -254,7 +264,7 @@ def get_matches(
     q: str | None = Query(default=None),
     min_score: int = Query(default=0),
 ) -> dict[str, Any]:
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         if profile_id is not None:
             row = conn.execute("SELECT * FROM user_profiles WHERE id = ?", (profile_id,)).fetchone()
         else:
@@ -263,7 +273,7 @@ def get_matches(
         raise HTTPException(status_code=404, detail="No candidate profile found. Add your background first.")
 
     facts = CandidateFacts.model_validate_json(row["facts_json"])
-    founders = list_founders_with_startups(DB_PATH)
+    founders = list_founders_with_startups()
     ranked, engine = score_and_rank_founders(facts, founders)
 
     # Apply filters after ranking so global rank # remains meaningful
@@ -304,12 +314,12 @@ def get_matches(
 
 @app.get("/api/founders/{founder_id}")
 def get_founder_detail(founder_id: str, profile_id: int | None = Query(default=None)) -> dict[str, Any]:
-    founder = get_founder_with_startup(founder_id, DB_PATH)
+    founder = get_founder_with_startup(founder_id)
     if not founder:
         raise HTTPException(status_code=404, detail="Founder not found.")
 
     match_info: dict[str, Any] | None = None
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         if profile_id is not None:
             row = conn.execute("SELECT * FROM user_profiles WHERE id = ?", (profile_id,)).fetchone()
         else:
@@ -325,7 +335,7 @@ def get_founder_detail(founder_id: str, profile_id: int | None = Query(default=N
 
 @app.post("/api/founders/{founder_id}/verify-email")
 def verify_founder_email_endpoint(founder_id: str, smtp_probe: bool = Query(default=True)) -> dict[str, Any]:
-    founder = get_founder_with_startup(founder_id, DB_PATH)
+    founder = get_founder_with_startup(founder_id)
     if not founder:
         raise HTTPException(status_code=404, detail="Founder not found.")
 
@@ -337,7 +347,7 @@ def verify_founder_email_endpoint(founder_id: str, smtp_probe: bool = Query(defa
         run_smtp_probe=smtp_probe,
     )
 
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         conn.execute(
             """
             UPDATE founders
@@ -363,13 +373,13 @@ def verify_founder_email_endpoint(founder_id: str, smtp_probe: bool = Query(defa
 
 @app.post("/api/emails/generate")
 def generate_emails(req: EmailGenerateRequest) -> dict[str, Any]:
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         row = conn.execute("SELECT * FROM user_profiles WHERE id = ?", (req.profile_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Candidate profile not found.")
     facts = CandidateFacts.model_validate_json(row["facts_json"])
 
-    all_founders = list_founders_with_startups(DB_PATH)
+    all_founders = list_founders_with_startups()
     target_founders = [f for f in all_founders if f["id"] in req.founder_ids]
     if not target_founders:
         raise HTTPException(status_code=400, detail="No valid founder_ids supplied.")
@@ -410,14 +420,16 @@ def generate_emails(req: EmailGenerateRequest) -> dict[str, Any]:
 
 @app.post("/api/emails/send-test")
 def send_test_email_endpoint(req: SendTestEmailRequest) -> dict[str, Any]:
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         p_row = conn.execute("SELECT * FROM user_profiles WHERE id = ?", (req.profile_id,)).fetchone()
     if not p_row:
         raise HTTPException(status_code=404, detail="Candidate profile not found.")
 
-    founder = get_founder_with_startup(req.founder_id, DB_PATH)
+    founder = get_founder_with_startup(req.founder_id)
     if not founder:
         raise HTTPException(status_code=404, detail="Founder not found.")
+
+    cv_bytes_db = from_binary(p_row.get("cv_content") if isinstance(p_row, dict) else p_row["cv_content"])
 
     try:
         delivery = send_test_email(
@@ -435,20 +447,22 @@ def send_test_email_endpoint(req: SendTestEmailRequest) -> dict[str, Any]:
             smtp_port=req.smtp_port,
             smtp_username=req.smtp_username,
             smtp_password=req.smtp_password,
+            cv_bytes_override=cv_bytes_db,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Test email delivery failed: {exc}") from exc
 
+    eml_bytes = delivery.pop("eml_bytes", None)
     now = utc_now_iso()
-    with get_conn(DB_PATH) as conn:
-        cur = conn.execute(
+    with get_conn() as conn:
+        outreach_id = conn.insert_returning_id(
             """
             INSERT INTO outreach (
                 profile_id, founder_id, startup_id, subject, body, attach_cv,
-                status, delivery_mode, delivery_info_json, notes, sent_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'sent_test', ?, ?, '', ?, ?, ?)
+                status, delivery_mode, delivery_info_json, eml_content, notes, sent_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'sent_test', ?, ?, ?, '', ?, ?, ?)
             """,
             (
                 req.profile_id,
@@ -459,19 +473,19 @@ def send_test_email_endpoint(req: SendTestEmailRequest) -> dict[str, Any]:
                 1 if req.attach_cv else 0,
                 req.delivery_mode,
                 json.dumps(delivery),
+                conn.to_binary(eml_bytes),
                 now,
                 now,
                 now,
             ),
         )
-        outreach_id = cur.lastrowid
 
     return {"outreach_id": outreach_id, "status": "sent_test", "delivery": delivery}
 
 
 @app.get("/api/outreach")
 def list_outreach(profile_id: int | None = Query(default=None)) -> dict[str, Any]:
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         if profile_id is not None:
             rows = conn.execute(
                 """
@@ -529,7 +543,7 @@ def list_outreach(profile_id: int | None = Query(default=None)) -> dict[str, Any
 
 @app.patch("/api/outreach/{outreach_id}")
 def update_outreach(outreach_id: int, req: OutreachUpdateRequest) -> dict[str, Any]:
-    with get_conn(DB_PATH) as conn:
+    with get_conn() as conn:
         row = conn.execute("SELECT * FROM outreach WHERE id = ?", (outreach_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Outreach record not found.")
@@ -553,30 +567,35 @@ def update_outreach(outreach_id: int, req: OutreachUpdateRequest) -> dict[str, A
 
 @app.get("/api/outreach/{outreach_id}/eml")
 def download_outreach_eml(outreach_id: int):
-    with get_conn(DB_PATH) as conn:
-        row = conn.execute("SELECT delivery_info_json FROM outreach WHERE id = ?", (outreach_id,)).fetchone()
+    with get_conn() as conn:
+        row = conn.execute("SELECT eml_content, delivery_info_json FROM outreach WHERE id = ?", (outreach_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Outreach record not found.")
     info = json.loads(row["delivery_info_json"] or "{}")
-    fname = info.get("eml_filename")
-    if not fname:
-        raise HTTPException(status_code=404, detail="No .eml file archived for this outreach record.")
-    path = OUTBOX_DIR / Path(fname).name
+    fname = Path(info.get("eml_filename") or f"outreach_{outreach_id}.eml").name
+    eml_bytes = from_binary(row["eml_content"])
+    if eml_bytes:
+        return Response(
+            content=eml_bytes,
+            media_type="message/rfc822",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    path = OUTBOX_DIR / fname
     if not path.exists():
-        raise HTTPException(status_code=404, detail="Archived .eml file missing on disk.")
+        raise HTTPException(status_code=404, detail="Archived .eml file missing.")
     return FileResponse(path, media_type="message/rfc822", filename=path.name)
 
 
 @app.get("/api/startups")
 def get_startups() -> dict[str, Any]:
-    items = list_startups(DB_PATH)
+    items = list_startups()
     return {"count": len(items), "startups": items}
 
 
 @app.get("/api/stats")
 def get_stats() -> dict[str, Any]:
-    startups = list_startups(DB_PATH)
-    founders = list_founders_with_startups(DB_PATH)
+    startups = list_startups()
+    founders = list_founders_with_startups()
     mx_ok = sum(1 for s in startups if s["verification"].get("has_mx"))
     spf_ok = sum(1 for s in startups if s["verification"].get("has_spf"))
     dmarc_ok = sum(1 for s in startups if s["verification"].get("has_dmarc"))

@@ -13,8 +13,14 @@ import type {
   ToneType,
 } from "./types";
 
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
+
+export function apiUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
 async function reqJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, options);
+  const res = await fetch(apiUrl(url), options);
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {

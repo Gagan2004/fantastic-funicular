@@ -14,18 +14,24 @@ Combines:
 from __future__ import annotations
 
 import logging
+import math
 import re
+from collections import Counter
 from functools import lru_cache
 from typing import Any
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from app.config import EMBEDDING_MODEL_ID
 from app.models import CandidateFacts
 
 logger = logging.getLogger(__name__)
+
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "he",
+    "in", "is", "it", "its", "of", "on", "or", "that", "the", "to", "was", "were",
+    "will", "with", "this", "their", "our", "your", "we", "you",
+}
 
 
 def _norm(val: str) -> str:
@@ -69,8 +75,12 @@ class ONNXEmbedder:
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        tok_path = hf_hub_download(model_id, "tokenizer.json", local_files_only=False)
-        onnx_path = hf_hub_download(model_id, "onnx/model.onnx", local_files_only=False)
+        try:
+            tok_path = hf_hub_download(model_id, "tokenizer.json", local_files_only=True)
+            onnx_path = hf_hub_download(model_id, "onnx/model.onnx", local_files_only=True)
+        except Exception:
+            tok_path = hf_hub_download(model_id, "tokenizer.json", local_files_only=False)
+            onnx_path = hf_hub_download(model_id, "onnx/model.onnx", local_files_only=False)
         self.tokenizer = Tokenizer.from_file(tok_path)
         self.tokenizer.enable_padding()
         self.tokenizer.enable_truncation(max_length=160)
@@ -100,6 +110,37 @@ def _get_embedder() -> ONNXEmbedder | None:
         return None
 
 
+def _tokenize_ngrams(text: str) -> list[str]:
+    words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1 and w not in _STOPWORDS]
+    bigrams = [f"{words[i]}_{words[i + 1]}" for i in range(len(words) - 1)]
+    return words + bigrams
+
+
+def compute_tfidf_cosine_numpy(candidate_text: str, founder_texts: list[str]) -> list[float]:
+    """Lightweight pure-NumPy TF-IDF cosine similarity fallback (zero scipy/sklearn footprint)."""
+    docs = [_tokenize_ngrams(candidate_text)] + [_tokenize_ngrams(t) for t in founder_texts]
+    df: Counter[str] = Counter()
+    for doc in docs:
+        df.update(set(doc))
+    vocab = {term: idx for idx, term in enumerate(df.keys())}
+    if not vocab:
+        return [0.0] * len(founder_texts)
+
+    n_docs = len(docs)
+    idf = np.array([math.log((1.0 + n_docs) / (1.0 + df[term])) + 1.0 for term in vocab], dtype=np.float32)
+
+    mat = np.zeros((n_docs, len(vocab)), dtype=np.float32)
+    for r, doc in enumerate(docs):
+        counts = Counter(doc)
+        for term, cnt in counts.items():
+            mat[r, vocab[term]] = (1.0 + math.log(cnt)) * idf[vocab[term]]
+
+    norms = np.clip(np.linalg.norm(mat, axis=1, keepdims=True), 1e-9, None)
+    mat /= norms
+    sims = (mat[1:] @ mat[0:1].T).reshape(-1).tolist()
+    return [max(0.0, min(1.0, float(s))) for s in sims]
+
+
 def compute_semantic_similarities(candidate_text: str, founder_texts: list[str]) -> tuple[list[float], str]:
     if not founder_texts:
         return [], "none"
@@ -114,10 +155,7 @@ def compute_semantic_similarities(candidate_text: str, founder_texts: list[str])
         except Exception as exc:
             logger.warning("ONNX inference failed, using TF-IDF fallback: %s", exc)
 
-    vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
-    mat = vec.fit_transform([candidate_text] + founder_texts)
-    sims = cosine_similarity(mat[1:], mat[0:1]).reshape(-1).tolist()
-    return [max(0.0, min(1.0, float(s))) for s in sims], "tfidf_fallback"
+    return compute_tfidf_cosine_numpy(candidate_text, founder_texts), "tfidf_fallback"
 
 
 def _candidate_text(facts: CandidateFacts) -> str:
