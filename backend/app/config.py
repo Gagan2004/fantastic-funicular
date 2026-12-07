@@ -1,0 +1,30 @@
+"""Runtime configuration for Proffer.
+Zero API keys are ever stored in or committed to this repository.
+Optional runtime overrides (e.g., SMTP or Gemini test key) can be supplied via environment
+variables or per-session UI settings (kept in memory/browser only).
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+DATA_DIR = ROOT_DIR / "data"
+STARTUPS_JSON_PATH = DATA_DIR / "indian_startups.json"
+SAMPLE_CV_PDF_PATH = DATA_DIR / "sample_cv.pdf"
+SAMPLE_CV_TXT_PATH = DATA_DIR / "sample_cv.txt"
+
+BACKEND_DIR = ROOT_DIR / "backend"
+DB_PATH = Path(os.getenv("PROFFER_DB_PATH", str(BACKEND_DIR / "proffer.db")))
+OUTBOX_DIR = Path(os.getenv("PROFFER_OUTBOX_DIR", str(BACKEND_DIR / "outbox")))
+UPLOADS_DIR = Path(os.getenv("PROFFER_UPLOADS_DIR", str(BACKEND_DIR / "uploads")))
+
+# Hard safety guardrail for the assignment: never send emails to real founder addresses.
+SAFE_TEST_MODE = os.getenv("PROFFER_SAFE_TEST_MODE", "true").lower() in {"1", "true", "yes"}
+
+DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
+DEFAULT_GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+DEFAULT_HF_MODEL = os.getenv("HF_LOCAL_MODEL", "Qwen/Qwen2.5-0.5B-Instruct")
+EMBEDDING_MODEL_ID = "sentence-transformers/all-MiniLM-L6-v2"

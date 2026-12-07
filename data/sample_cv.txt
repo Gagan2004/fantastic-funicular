@@ -1,0 +1,31 @@
+Aarav Mehta
+
+Bengaluru, India  |  aarav.mehta@example.com  |  github.com/aaravmehta
+
+EDUCATION
+
+IIT Bombay — B.Tech in Computer Science & Engineering (2019 – 2023), CPI: 8.9/10
+Coursework: Distributed Systems, Machine Learning, Computer Networks, Compilers
+
+EXPERIENCE
+
+Razorpay — Software Engineer, Payments Core (Jul 2023 – Present, Bengaluru)
+• Built high-throughput UPI intent routing services in Go and Python handling 1,800+ RPS.
+• Reduced p99 payment webhook latency by 34% via Redis pipelining and async retry queues.
+
+Rubrik — Software Engineering Intern (May 2022 – Jul 2022, Bengaluru)
+• Implemented automated metadata indexing diagnostics in TypeScript and Go for cloud snapshots.
+
+PROJECTS & OPEN SOURCE
+
+• IndicAgent: Open-source LLM voice and tool-calling workflow router built with Python, FastAPI, and ONNX.
+• UPI-Recon: Developer CLI and ledger reconciliation SDK for Indian fintech startups (420+ GitHub stars).
+
+SKILLS
+
+Python, TypeScript, Go, React, FastAPI, PostgreSQL, Redis, Kubernetes, PyTorch, LLMs, AI Agents, APIs, Distributed Systems
+
+LEADERSHIP & INTERESTS
+
+• Coordinator, IIT Bombay Entrepreneurship Cell (E-Cell) & Techfest AI Hackathon.
+• Interests: Open-Source Developer Tools, Fintech Infrastructure, Indic Voice AI, Half-Marathon Running, Chess.
