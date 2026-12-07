@@ -34,6 +34,12 @@ class FactItem(BaseModel):
     source: Literal["From CV", "From your answers"] = "From CV"
 
 
+class CandidateLink(BaseModel):
+    label: str
+    url: str
+    category: str = "Portfolio & Web"
+
+
 class CandidateFacts(BaseModel):
     name: str = ""
     email: str = ""
@@ -47,6 +53,7 @@ class CandidateFacts(BaseModel):
     skills: list[str] = Field(default_factory=list)
     projects_orgs: list[str] = Field(default_factory=list)
     interests: list[str] = Field(default_factory=list)
+    links: list[CandidateLink] = Field(default_factory=list)
     outside_work_story: str = ""
     source_map: dict[str, str] = Field(default_factory=dict)
 

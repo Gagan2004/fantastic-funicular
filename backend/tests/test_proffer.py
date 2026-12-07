@@ -372,3 +372,98 @@ def test_llm_post_guard_filters_cert_only_company_hallucination():
     cv_text = "EXPERIENCE\nSwiggy — Backend Engineer\nCERTIFICATIONS\nGoogle Cloud Certified\nOracle Certified Java"
     filtered = _filter_false_employer_mentions(["Swiggy", "Google", "Oracle"], cv_text)
     assert filtered == ["Swiggy"]
+
+
+def test_gemini_api_key_env_fallback(monkeypatch):
+    from app.config import get_gemini_api_key
+    from app.services.llm_provider import test_ai_provider
+
+    monkeypatch.setenv("GEMINI_API_KEY", "env-test-key-123")
+    assert get_gemini_api_key() == "env-test-key-123"
+
+    with patch("app.services.llm_provider.httpx.Client") as mock_client:
+        mock_ok = MagicMock()
+        mock_ok.status_code = 200
+        mock_ok.headers = {}
+        mock_ok.json.return_value = {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]}
+        mock_client.return_value.__enter__.return_value.post.return_value = mock_ok
+
+        res = test_ai_provider(AIConfig(provider="gemini", gemini_api_key=""))
+        assert res.ok is True
+
+
+def test_structured_link_extraction_from_text_and_pdf_annotations():
+    import io
+    from reportlab.pdfgen import canvas
+    from app.services.cv_parser import extract_text_and_links_from_upload
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf)
+    c.drawString(50, 750, "Aarav Mehta")
+    c.drawString(50, 730, "github.com/aaravmehta | linkedin.com/in/aarav-mehta | https://aarav.dev")
+    c.drawString(50, 710, "HuggingFace Profile")
+    c.linkURL("https://huggingface.co/aaravmehta", (50, 705, 160, 720), relative=0)
+    c.save()
+
+    raw_text, embedded_urls = extract_text_and_links_from_upload("cv.pdf", buf.getvalue())
+    assert "https://huggingface.co/aaravmehta" in embedded_urls
+
+    facts = extract_facts_deterministic(raw_text, extra_urls=embedded_urls)
+    cats = {lnk.category: lnk for lnk in facts.links}
+    assert "GitHub" in cats
+    assert "LinkedIn" in cats
+    assert "Portfolio & Web" in cats
+    assert "Coding & ML" in cats
+    assert cats["Coding & ML"].url == "https://huggingface.co/aaravmehta"
+
+
+def test_gemini_extracts_and_merges_structured_links():
+    from app.services.cv_parser import extract_facts_with_provider
+
+    cfg = AIConfig(provider="gemini", gemini_api_key="dummy-key", fallback_to_grounded=True)
+    mock_ok = MagicMock()
+    mock_ok.status_code = 200
+    mock_ok.headers = {}
+    mock_ok.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "text": json.dumps(
+                                {
+                                    "name": "Aarav Mehta",
+                                    "education": ["IIT Bombay"],
+                                    "past_companies": ["Razorpay"],
+                                    "certifications": [],
+                                    "skills": ["Python"],
+                                    "projects_orgs": ["IndicAgent"],
+                                    "interests": ["Open Source"],
+                                    "links": [
+                                        {
+                                            "label": "Personal Site",
+                                            "url": "https://aarav.dev",
+                                            "category": "Portfolio & Web",
+                                        }
+                                    ],
+                                }
+                            )
+                        }
+                    ]
+                }
+            }
+        ]
+    }
+    with patch("app.services.llm_provider.httpx.Client") as mock_client:
+        mock_client.return_value.__enter__.return_value.post.return_value = mock_ok
+        facts, notice = extract_facts_with_provider(
+            "Aarav Mehta\ngithub.com/aaravmehta",
+            ai_config=cfg,
+            extra_urls=["https://linkedin.com/in/aaravmehta"],
+        )
+
+    assert notice is None
+    urls = {l.url for l in facts.links}
+    assert "https://aarav.dev" in urls
+    assert "https://github.com/aaravmehta" in urls
+    assert "https://linkedin.com/in/aaravmehta" in urls

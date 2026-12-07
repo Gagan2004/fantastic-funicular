@@ -21,6 +21,7 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from app.config import get_gemini_api_key
 from app.models import AIConfig, AIStatusResponse
 
 T = TypeVar("T", bound=BaseModel)
@@ -197,9 +198,9 @@ def call_gemini_json(
     config: AIConfig,
     max_retries: int = 2,
 ) -> tuple[T, str]:
-    api_key = (config.gemini_api_key or "").strip()
+    api_key = (config.gemini_api_key or "").strip() or get_gemini_api_key()
     if not api_key:
-        raise ProviderError("auth_error", "No Gemini API key provided in runtime settings.")
+        raise ProviderError("auth_error", "No Gemini API key provided in UI settings or GEMINI_API_KEY env.")
 
     model = (config.gemini_model or "gemini-2.5-flash").strip()
     cooldown_key = f"gemini:{model}"
@@ -412,13 +413,13 @@ def test_ai_provider(config: AIConfig) -> AIStatusResponse:
             )
 
     if config.provider == "gemini":
-        if not (config.gemini_api_key or "").strip():
+        if not ((config.gemini_api_key or "").strip() or get_gemini_api_key()):
             return AIStatusResponse(
                 provider="gemini",
                 ok=False,
                 latency_ms=0,
                 error_kind="auth_error",
-                message="Enter a runtime Gemini API key to test Gemini mode (never saved to repo).",
+                message="Enter a Gemini API key in UI settings or set GEMINI_API_KEY in local .env / environment.",
             )
 
         class PingSchema(BaseModel):

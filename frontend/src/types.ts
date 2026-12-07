@@ -29,6 +29,12 @@ export interface AIStatusResponse {
   details: Record<string, unknown>;
 }
 
+export interface CandidateLink {
+  label: string;
+  url: string;
+  category: string;
+}
+
 export interface CandidateFacts {
   name: string;
   email: string;
@@ -42,6 +48,7 @@ export interface CandidateFacts {
   skills: string[];
   projects_orgs: string[];
   interests: string[];
+  links: CandidateLink[];
   outside_work_story: string;
   source_map: Record<string, string>;
 }

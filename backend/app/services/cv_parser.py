@@ -21,7 +21,9 @@ import pdfplumber
 from docx import Document
 from pypdf import PdfReader
 
-from app.models import AIConfig, CandidateFacts
+from urllib.parse import urlparse
+
+from app.models import AIConfig, CandidateFacts, CandidateLink
 from app.services.llm_provider import (
     ProviderError,
     call_gemini_json,
@@ -210,8 +212,11 @@ DATE_ONLY_RE = re.compile(
 )
 
 
-def extract_text_from_upload(filename: str, content: bytes) -> str:
+def extract_text_and_links_from_upload(filename: str, content: bytes) -> tuple[str, list[str]]:
+    """Extract readable text plus any embedded PDF/DOCX hyperlink URIs."""
     low = filename.lower()
+    embedded_urls: list[str] = []
+
     if low.endswith(".pdf"):
         parts: list[str] = []
         try:
@@ -220,23 +225,50 @@ def extract_text_from_upload(filename: str, content: bytes) -> str:
                     txt = page.extract_text() or ""
                     if txt.strip():
                         parts.append(txt)
+                    for hl in getattr(page, "hyperlinks", []) or []:
+                        uri = hl.get("uri")
+                        if isinstance(uri, str) and uri.strip():
+                            embedded_urls.append(uri.strip())
         except Exception:
             parts = []
 
-        if not parts:
+        try:
             reader = PdfReader(io.BytesIO(content))
             for page in reader.pages:
-                txt = page.extract_text() or ""
-                if txt.strip():
-                    parts.append(txt)
-        return "\n".join(parts).strip()
+                if not parts:
+                    txt = page.extract_text() or ""
+                    if txt.strip():
+                        parts.append(txt)
+                annots = page.get("/Annots") or []
+                for annot in annots:
+                    try:
+                        obj = annot.get_object()
+                        action = obj.get("/A")
+                        if action and "/URI" in action:
+                            embedded_urls.append(str(action["/URI"]).strip())
+                    except Exception:
+                        continue
+        except Exception:
+            pass
+        return "\n".join(parts).strip(), list(dict.fromkeys(embedded_urls))
 
     if low.endswith(".docx"):
         doc = Document(io.BytesIO(content))
         lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
-        return "\n".join(lines).strip()
+        try:
+            for rel in doc.part.rels.values():
+                if "hyperlink" in str(rel.reltype).lower() and getattr(rel, "target_ref", ""):
+                    embedded_urls.append(str(rel.target_ref).strip())
+        except Exception:
+            pass
+        return "\n".join(lines).strip(), list(dict.fromkeys(embedded_urls))
 
-    return content.decode("utf-8", errors="ignore").strip()
+    return content.decode("utf-8", errors="ignore").strip(), []
+
+
+def extract_text_from_upload(filename: str, content: bytes) -> str:
+    text, _ = extract_text_and_links_from_upload(filename, content)
+    return text
 
 
 def _match_terms(text: str, candidates: list[str]) -> list[str]:
@@ -537,9 +569,85 @@ def _disambiguate_unstructured_cv(raw_text: str) -> tuple[list[str], list[str], 
     return schools, companies, certs
 
 
+URL_EXPLICIT_RE = re.compile(r"https?://[^\s<>()\"']+", re.IGNORECASE)
+BARE_PROFILE_URL_RE = re.compile(
+    r"(?<![A-Za-z0-9@._-])"
+    r"(?:www\.)?"
+    r"(?:github\.com|linkedin\.com|leetcode\.com|huggingface\.co|kaggle\.com|"
+    r"codeforces\.com|codechef\.com|hackerrank\.com|medium\.com|dev\.to|"
+    r"scholar\.google\.[a-z.]+|arxiv\.org|x\.com|twitter\.com)"
+    r"/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+",
+    re.IGNORECASE,
+)
+
+
+def _classify_link(url: str, custom_label: str = "") -> CandidateLink | None:
+    cleaned = url.strip().rstrip(".,;:|)>]}'\"")
+    if not cleaned:
+        return None
+    if cleaned.lower().startswith(("mailto:", "tel:", "javascript:", "data:")):
+        return None
+    if not cleaned.lower().startswith(("http://", "https://")):
+        cleaned = f"https://{cleaned}"
+
+    parsed = urlparse(cleaned)
+    host = parsed.netloc.lower()
+    if not host or "." not in host or host in {"localhost", "127.0.0.1"}:
+        return None
+    if host.startswith("www."):
+        host = host[4:]
+    path = parsed.path.rstrip("/")
+
+    if "github.com" in host:
+        cat = "GitHub"
+        slug = path.strip("/")
+        default_lbl = f"github.com/{slug}" if slug else "GitHub"
+    elif "linkedin.com" in host:
+        cat = "LinkedIn"
+        slug = path.strip("/")
+        default_lbl = f"linkedin.com/{slug}" if slug else "LinkedIn"
+    elif any(d in host for d in ("leetcode.com", "codeforces.com", "codechef.com", "hackerrank.com", "kaggle.com", "huggingface.co")):
+        cat = "Coding & ML"
+        default_lbl = f"{host}{path}" if path else host
+    elif any(d in host for d in ("medium.com", "substack.com", "dev.to", "hashnode", "arxiv.org", "scholar.google")):
+        cat = "Writing & Research"
+        default_lbl = f"{host}{path}" if path else host
+    elif host in ("x.com", "twitter.com"):
+        cat = "Social"
+        slug = path.strip("/")
+        default_lbl = f"@{slug}" if slug and "/" not in slug else f"{host}{path}"
+    else:
+        cat = "Portfolio & Web"
+        default_lbl = f"{host}{path}" if path else host
+
+    label = (custom_label or "").strip() or default_lbl
+    if len(label) > 64:
+        label = label[:61] + "..."
+    return CandidateLink(label=label, url=cleaned, category=cat)
+
+
+def extract_structured_links(raw_text: str, extra_urls: list[str] | None = None) -> list[CandidateLink]:
+    candidates: list[str] = list(extra_urls or [])
+    candidates.extend(URL_EXPLICIT_RE.findall(raw_text))
+    candidates.extend(BARE_PROFILE_URL_RE.findall(raw_text))
+
+    out: list[CandidateLink] = []
+    seen_urls: set[str] = set()
+    for raw_u in candidates:
+        item = _classify_link(raw_u)
+        if not item:
+            continue
+        canon = item.url.rstrip("/").lower().replace("http://", "https://").replace("://www.", "://")
+        if canon not in seen_urls:
+            seen_urls.add(canon)
+            out.append(item)
+    return out[:12]
+
+
 def extract_facts_deterministic(
     raw_text: str,
     answers: dict[str, Any] | None = None,
+    extra_urls: list[str] | None = None,
 ) -> CandidateFacts:
     answers = answers or {}
     lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
@@ -601,6 +709,7 @@ def extract_facts_deterministic(
     skills = _extract_skills_from_section(sections["skills"], raw_text)
     interests_pool = "\n".join(sections["leadership_interests"]) if sections["leadership_interests"] else raw_text
     interests_cv = _match_terms(interests_pool, INTEREST_PATTERNS)
+    links = extract_structured_links(raw_text, extra_urls=extra_urls)
 
     cities_cv = _match_terms(raw_text, INDIAN_CITIES)
     current_city = answers.get("current_city") or (_normalize_city(cities_cv[0]) if cities_cv else "")
@@ -647,6 +756,7 @@ def extract_facts_deterministic(
         skills=skills[:18],
         projects_orgs=projects[:6],
         interests=combined_interests[:10],
+        links=links,
         outside_work_story=outside_story,
         source_map=source_map,
     )
@@ -670,13 +780,33 @@ def _filter_false_employer_mentions(companies: list[str], raw_text: str) -> list
     return kept
 
 
+def _merge_structured_links(
+    llm_links: list[CandidateLink],
+    base_links: list[CandidateLink],
+) -> list[CandidateLink]:
+    merged: list[CandidateLink] = []
+    seen: set[str] = set()
+    for lnk in list(llm_links) + list(base_links):
+        normalized = _classify_link(lnk.url, custom_label=lnk.label)
+        if not normalized:
+            continue
+        if lnk.category and lnk.category.strip():
+            normalized.category = lnk.category.strip()
+        canon = normalized.url.rstrip("/").lower().replace("http://", "https://").replace("://www.", "://")
+        if canon not in seen:
+            seen.add(canon)
+            merged.append(normalized)
+    return merged[:12]
+
+
 def extract_facts_with_provider(
     raw_text: str,
     answers: dict[str, Any] | None = None,
     ai_config: AIConfig | None = None,
+    extra_urls: list[str] | None = None,
 ) -> tuple[CandidateFacts, str | None]:
     """Extract facts using the requested AI provider, falling back cleanly to deterministic parsing."""
-    base_facts = extract_facts_deterministic(raw_text, answers)
+    base_facts = extract_facts_deterministic(raw_text, answers, extra_urls=extra_urls)
     if not ai_config or ai_config.provider == "grounded_oss":
         return base_facts, None
 
@@ -684,14 +814,18 @@ def extract_facts_with_provider(
         "Extract ONLY factual entities directly present in the candidate's CV text and answers. "
         "STRICT RULE: Certifications, online courses, licenses, and tools (e.g., Google Cloud Certified, "
         "Oracle Certified Java, AWS Certified, Coursera) MUST go into `certifications` or `skills`, NEVER into `past_companies`. "
-        "Do NOT invent companies, schools, or metrics. Return valid JSON matching CandidateFacts."
+        "Extract all profile/project/portfolio URLs (including embedded PDF links listed below) into `links` "
+        "as objects with `label`, `url`, and `category` (one of: GitHub, LinkedIn, Coding & ML, Writing & Research, Portfolio & Web, Social). "
+        "Do NOT invent companies, schools, links, or metrics. Return valid JSON matching CandidateFacts."
     )
+    embedded_block = f"\nEMBEDDED PDF/DOCX LINKS:\n" + "\n".join(extra_urls) if extra_urls else ""
     prompt = (
-        f"CV TEXT:\n{raw_text[:3500]}\n\n"
+        f"CV TEXT:\n{raw_text[:3500]}{embedded_block}\n\n"
         f"USER ANSWERS:\n{answers or {}}\n\n"
         "Return JSON with keys: name, email, current_city, hometown, education (list of strings), "
         "past_companies (list of strings — actual employers ONLY), certifications (list of strings), "
-        "skills (list of strings), projects_orgs (list of strings), interests (list of strings), target_roles (list of strings)."
+        "skills (list of strings), projects_orgs (list of strings), interests (list of strings), "
+        "links (list of {label, url, category}), target_roles (list of strings)."
     )
 
     try:
@@ -712,6 +846,7 @@ def extract_facts_with_provider(
         merged.past_companies = _filter_false_employer_mentions(merged.past_companies, raw_text)
         if not merged.certifications and base_facts.certifications:
             merged.certifications = base_facts.certifications
+        merged.links = _merge_structured_links(merged.links, base_facts.links)
         merged.source_map = {**base_facts.source_map}
         for item in (
             merged.education

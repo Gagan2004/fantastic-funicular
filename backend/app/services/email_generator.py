@@ -182,6 +182,7 @@ def generate_personalized_email(
             "certifications": facts.certifications,
             "skills": facts.skills[:8],
             "projects": facts.projects_orgs[:3],
+            "links": [l.url for l in facts.links[:4]],
             "interests": facts.interests[:5],
             "target_roles": facts.target_roles[:2],
         },

@@ -40,7 +40,10 @@ from app.models import (
     ProfileSaveRequest,
     SendTestEmailRequest,
 )
-from app.services.cv_parser import extract_facts_with_provider, extract_text_from_upload
+from app.services.cv_parser import (
+    extract_facts_with_provider,
+    extract_text_and_links_from_upload,
+)
 from app.services.email_generator import generate_personalized_email
 from app.services.email_verifier import verify_founder_live
 from app.services.llm_provider import ProviderError, test_ai_provider
@@ -151,7 +154,7 @@ async def parse_cv_upload(
     else:
         raise HTTPException(status_code=400, detail="Provide a CV file or set use_sample=true.")
 
-    raw_text = extract_text_from_upload(filename, content)
+    raw_text, extra_urls = extract_text_and_links_from_upload(filename, content)
     if not raw_text.strip():
         raise HTTPException(status_code=422, detail="Could not extract readable text from uploaded CV.")
 
@@ -170,7 +173,12 @@ async def parse_cv_upload(
     saved_path.write_bytes(content)
 
     try:
-        facts, ai_notice = extract_facts_with_provider(raw_text, answers=answers, ai_config=ai_cfg)
+        facts, ai_notice = extract_facts_with_provider(
+            raw_text,
+            answers=answers,
+            ai_config=ai_cfg,
+            extra_urls=extra_urls,
+        )
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=f"{exc.error_kind}: {exc.message}") from exc
 

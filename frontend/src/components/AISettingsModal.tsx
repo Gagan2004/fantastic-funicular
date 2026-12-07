@@ -154,7 +154,7 @@ export function AISettingsModal({ open, config, onChange, onClose }: Props) {
                     value={config.gemini_api_key}
                     onChange={(e) => onChange({ ...config, gemini_api_key: e.target.value })}
                     className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-1.5 text-sm"
-                    placeholder="AIza..."
+                    placeholder="AIza... (or leave blank to use GEMINI_API_KEY env)"
                   />
                 </div>
                 <div>

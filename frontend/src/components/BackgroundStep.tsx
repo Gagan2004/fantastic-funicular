@@ -2,14 +2,18 @@ import { useEffect, useState, type DragEvent } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  Code2,
+  ExternalLink,
   FileText,
+  Globe,
+  Link2,
   Loader2,
   Plus,
   Sparkles,
   Upload,
   X,
 } from "lucide-react";
-import type { AIConfig, CandidateFacts, ProfileResponse } from "../types";
+import type { AIConfig, CandidateFacts, CandidateLink, ProfileResponse } from "../types";
 import { parseCvUpload, saveProfile } from "../api";
 
 interface Props {
@@ -32,6 +36,7 @@ const EMPTY_FACTS: CandidateFacts = {
   skills: [],
   projects_orgs: [],
   interests: [],
+  links: [],
   outside_work_story: "",
   source_map: {},
 };
@@ -48,6 +53,7 @@ export function BackgroundStep({ profile, aiConfig, onProfileSaved, onProceedToM
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(profile?.ai_notice || null);
   const [newChips, setNewChips] = useState<Record<string, string>>({});
+  const [newLinkUrl, setNewLinkUrl] = useState("");
 
   useEffect(() => {
     if (profile) {
@@ -142,6 +148,60 @@ export function BackgroundStep({ profile, aiConfig, onProfileSaved, onProceedToM
         ? facts.target_stages.filter((s) => s !== stage)
         : [...facts.target_stages, stage],
     });
+  }
+
+  function addLink() {
+    let raw = newLinkUrl.trim();
+    if (!raw) return;
+    if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
+    try {
+      const parsed = new URL(raw);
+      const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
+      const path = parsed.pathname.replace(/\/$/, "");
+      let category = "Portfolio & Web";
+      if (host.includes("github.com")) category = "GitHub";
+      else if (host.includes("linkedin.com")) category = "LinkedIn";
+      else if (["leetcode.com", "kaggle.com", "huggingface.co", "codeforces.com"].some((d) => host.includes(d)))
+        category = "Coding & ML";
+      else if (["medium.com", "substack.com", "dev.to", "arxiv.org", "scholar.google"].some((d) => host.includes(d)))
+        category = "Writing & Research";
+      else if (host === "x.com" || host === "twitter.com") category = "Social";
+
+      const nextLink: CandidateLink = {
+        label: `${host}${path}`,
+        url: parsed.toString(),
+        category,
+      };
+      const existing = facts.links || [];
+      if (!existing.some((l) => l.url.toLowerCase() === nextLink.url.toLowerCase())) {
+        setFacts({ ...facts, links: [...existing, nextLink] });
+      }
+      setNewLinkUrl("");
+    } catch {
+      setError("Please enter a valid URL (e.g. https://github.com/username).");
+    }
+  }
+
+  function removeLink(url: string) {
+    setFacts({
+      ...facts,
+      links: (facts.links || []).filter((l) => l.url !== url),
+    });
+  }
+
+  function linkBadgeStyle(category: string): string {
+    switch (category) {
+      case "GitHub":
+        return "bg-neutral-900 text-white";
+      case "LinkedIn":
+        return "bg-sky-50 text-sky-800 border border-sky-200";
+      case "Coding & ML":
+        return "bg-amber-50 text-amber-800 border border-amber-200";
+      case "Writing & Research":
+        return "bg-purple-50 text-purple-800 border border-purple-200";
+      default:
+        return "bg-emerald-50 text-emerald-800 border border-emerald-200";
+    }
   }
 
   async function handleSaveAndContinue() {
@@ -411,6 +471,89 @@ export function BackgroundStep({ profile, aiConfig, onProfileSaved, onProceedToM
                   </div>
                 </div>
               ))}
+
+              {/* Structured Links & Profiles */}
+              <div className="space-y-2 border-t border-neutral-100 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-neutral-500">
+                    <Link2 className="h-3.5 w-3.5 text-indigo-500" />
+                    Links & Profiles
+                  </span>
+                  <span className="text-[11px] text-neutral-400">{(facts.links || []).length} links</span>
+                </div>
+
+                {(facts.links || []).length > 0 ? (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {(facts.links || []).map((lnk) => (
+                      <div
+                        key={lnk.url}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-neutral-200 bg-neutral-50/70 px-3 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${linkBadgeStyle(
+                                lnk.category
+                              )}`}
+                            >
+                              {lnk.category === "GitHub" || lnk.category === "Coding & ML" ? (
+                                <Code2 className="h-2.5 w-2.5" />
+                              ) : (
+                                <Globe className="h-2.5 w-2.5" />
+                              )}
+                              {lnk.category}
+                            </span>
+                          </div>
+                          <a
+                            href={lnk.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={lnk.url}
+                            className="mt-1 flex items-center gap-1 truncate font-mono-code text-[11px] font-medium text-indigo-700 hover:underline"
+                          >
+                            <span className="truncate">{lnk.label}</span>
+                            <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+                          </a>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeLink(lnk.url)}
+                          className="rounded-md p-1 text-neutral-400 hover:bg-neutral-200/70 hover:text-neutral-700"
+                          title="Remove link"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs italic text-neutral-400">
+                    No GitHub, LinkedIn, or portfolio links detected yet — add below or upload CV
+                  </p>
+                )}
+
+                <div className="flex gap-1.5 pt-1">
+                  <input
+                    value={newLinkUrl}
+                    onChange={(e) => setNewLinkUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        addLink();
+                      }
+                    }}
+                    placeholder="Add profile or project URL (e.g. https://github.com/username)"
+                    className="w-full rounded-lg border border-neutral-200 px-2.5 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={addLink}
+                    className="inline-flex items-center rounded-lg border border-neutral-200 px-2.5 py-1 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="mt-6 flex items-center justify-between border-t border-neutral-100 pt-4">
